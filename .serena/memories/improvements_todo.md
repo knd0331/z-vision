@@ -24,11 +24,16 @@
 | 11 | **ETA 표시** | `make_progress_callback()`에 시간 측정 로직 추가 |
 | 12 | **LoRA UI 동적 선택** | `scan_loras()` + Accordion UI + 3개 슬롯 |
 
+## ✅ 추가 완료 (2026-08-08)
+| # | 항목 | 구현 방법 |
+|---|------|----------|
+| 13 | **MLX Progress Bar** | mflux 0.18 콜백 도입 — `CallbackRegistry.register()` + `call_in_loop` |
+| 14 | **MLX 취소 기능** | 콜백에서 `KeyboardInterrupt` → mflux가 `StopImageGenerationException`으로 변환 |
+
 ## ❌ 남은 개선점
 | # | 항목 | 우선순위 | 설명 |
 |---|------|----------|------|
-| 1 | MLX Progress Bar | 낮음 | MFLUX 콜백 미지원 (라이브러리 업데이트 대기) |
-| 2 | MLX 취소 기능 | 낮음 | MFLUX 중단 메커니즘 미지원 |
+| - | (없음) | - | MLX 진행률·취소는 mflux 0.18에서 해소됨 |
 
 
 
