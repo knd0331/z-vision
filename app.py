@@ -52,6 +52,41 @@ def build_lora_configs(
     return result
 
 
+# 모델 종류
+# Turbo는 증류(distilled) 모델이라 소스텝·CFG 미사용, Base는 비증류 원본이라
+# 스텝을 많이 쓰고 CFG가 동작한다. mflux ModelConfig의 supports_guidance와
+# 같은 구분이다.
+MODEL_VARIANTS = {
+    "turbo": {
+        "label": "Turbo — 빠름 (증류 모델)",
+        "repo": "Tongyi-MAI/Z-Image-Turbo",
+        "mflux_config": "z_image_turbo",
+        "max_steps": 10,
+        "default_steps": None,  # 백엔드별 기본값(get_backend_info)을 따른다
+        "guidance": 0.0,        # 증류 모델은 CFG를 쓰지 않는다
+        "supports_guidance": False,
+    },
+    "base": {
+        "label": "Base — 고품질 (비증류 원본)",
+        "repo": "Tongyi-MAI/Z-Image",
+        "mflux_config": "z_image",
+        "max_steps": 50,
+        "default_steps": 30,
+        "guidance": 4.0,
+        "supports_guidance": True,
+    },
+}
+DEFAULT_VARIANT = "turbo"
+
+
+def variant_from_label(label: str) -> str:
+    """UI 라디오 라벨을 내부 변형 키로 환원."""
+    for key, spec in MODEL_VARIANTS.items():
+        if spec["label"] == label:
+            return key
+    return DEFAULT_VARIANT
+
+
 # 전역 변수
 _backend = None
 _model = None
@@ -59,6 +94,11 @@ _pipeline = None
 _img2img_pipeline = None  # Image-to-Image 파이프라인
 _is_generating = False
 _cancel_requested = False
+
+# 로드된 모델 종류 추적 (변경 시 재로드 필요)
+_model_variant = None
+_pipeline_variant = None
+_img2img_pipeline_variant = None
 
 # LoRA 상태 추적
 _mlx_lora_configs = None  # MLX 모델에 적용된 LoRA 설정 (재생성 필요 확인용)
@@ -198,9 +238,21 @@ def get_backend_info(backend: str) -> dict:
 # MLX Backend
 # ============================================================
 
-def get_mlx_model(lora_configs: list[tuple[str, float]] | None = None):
+def get_mlx_model(
+    lora_configs: list[tuple[str, float]] | None = None,
+    variant: str = DEFAULT_VARIANT,
+):
     """MFLUX Z-Image 모델 로드 (lazy loading, 다중 LoRA 지원)."""
-    global _model, _mlx_lora_configs
+    global _model, _mlx_lora_configs, _model_variant
+
+    # 모델 종류 변경 시 재생성 필요
+    if _model is not None and _model_variant != variant:
+        print(f"🔄 모델 종류 변경: {_model_variant} → {variant}")
+        del _model
+        _model = None
+        _mlx_lora_configs = None
+        import gc
+        gc.collect()
 
     # LoRA 설정 변경 시 모델 재생성 필요
     if _model is not None and _mlx_lora_configs != lora_configs:
@@ -217,24 +269,30 @@ def get_mlx_model(lora_configs: list[tuple[str, float]] | None = None):
         from mflux.models.common.config import ModelConfig
         from mflux.models.z_image import ZImage
 
+        spec = MODEL_VARIANTS[variant]
+        model_config = getattr(ModelConfig, spec["mflux_config"])()
+        repo = spec["repo"]
+
         if lora_configs:
             lora_paths = [path for path, _ in lora_configs]
             lora_scales = [scale for _, scale in lora_configs]
             lora_names = [Path(p).name for p in lora_paths]
-            print(f"🚀 Z-Image-Turbo 모델 로딩 중 (MLX + LoRA: {lora_names})...")
+            print(f"🚀 {repo} 모델 로딩 중 (MLX + LoRA: {lora_names})...")
             _model = ZImage(
                 quantize=8,
-                model_config=ModelConfig.z_image_turbo(),
+                model_config=model_config,
                 lora_paths=lora_paths,
                 lora_scales=lora_scales,
             )
             _mlx_lora_configs = lora_configs
             print(f"✅ 모델 로딩 완료! (MLX + 8-bit 양자화 + {len(lora_configs)} LoRA)")
         else:
-            print("🚀 Z-Image-Turbo 모델 로딩 중 (MLX)...")
-            _model = ZImage(quantize=8, model_config=ModelConfig.z_image_turbo())
+            print(f"🚀 {repo} 모델 로딩 중 (MLX)...")
+            _model = ZImage(quantize=8, model_config=model_config)
             _mlx_lora_configs = None
             print("✅ 모델 로딩 완료! (MLX + 8-bit 양자화)")
+
+        _model_variant = variant
 
         # 진행률·취소 콜백은 모델 인스턴스마다 한 번씩만 등록한다.
         _model.callbacks.register(_mlx_progress_callback)
@@ -246,6 +304,7 @@ def generate_mlx(
     prompt: str, width: int, height: int, num_steps: int, seed: int,
     lora_configs: list[tuple[str, float]] | None = None,
     progress_fn=None,
+    variant: str = DEFAULT_VARIANT,
 ) -> tuple[Image.Image | None, float, int]:
     """MLX 백엔드로 이미지 생성 (다중 LoRA 지원).
 
@@ -255,7 +314,7 @@ def generate_mlx(
     import random
     from mflux.utils.exceptions import StopImageGenerationException
 
-    model = get_mlx_model(lora_configs)
+    model = get_mlx_model(lora_configs, variant)
 
     if seed == -1:
         seed = random.randint(0, 2**32 - 1)
@@ -269,6 +328,7 @@ def generate_mlx(
             width=width,
             height=height,
             num_inference_steps=num_steps,
+            guidance=MODEL_VARIANTS[variant]["guidance"],
         )
     except StopImageGenerationException:
         return None, 0.0, seed
@@ -281,6 +341,7 @@ def generate_mlx_img2img(
     num_steps: int, seed: int,
     lora_configs: list[tuple[str, float]] | None = None,
     progress_fn=None,
+    variant: str = DEFAULT_VARIANT,
 ) -> tuple[Image.Image | None, float, int]:
     """MLX 백엔드로 Image-to-Image 생성 (다중 LoRA 지원).
 
@@ -293,7 +354,7 @@ def generate_mlx_img2img(
     import tempfile
     from mflux.utils.exceptions import StopImageGenerationException
 
-    model = get_mlx_model(lora_configs)
+    model = get_mlx_model(lora_configs, variant)
 
     if seed == -1:
         seed = random.randint(0, 2**32 - 1)
@@ -319,6 +380,7 @@ def generate_mlx_img2img(
             num_inference_steps=num_steps,
             image_path=str(tmp_path),
             image_strength=1.0 - strength,
+            guidance=MODEL_VARIANTS[variant]["guidance"],
         )
     except StopImageGenerationException:
         return None, 0.0, seed
@@ -332,16 +394,25 @@ def generate_mlx_img2img(
 # PyTorch/Diffusers Backend
 # ============================================================
 
-def get_diffusers_pipeline(device: str):
+def get_diffusers_pipeline(device: str, variant: str = DEFAULT_VARIANT):
     """Diffusers ZImagePipeline 로드 (lazy loading)."""
-    global _pipeline
+    global _pipeline, _pipeline_variant, _loaded_adapters
+
+    # 모델 종류 변경 시 재로드
+    if _pipeline is not None and _pipeline_variant != variant:
+        print(f"🔄 T2I 모델 종류 변경: {_pipeline_variant} → {variant}")
+        del _pipeline
+        _pipeline = None
+        _loaded_adapters = []
+
     if _pipeline is None:
-        print(f"🚀 Z-Image-Turbo 모델 로딩 중 (PyTorch/{device.upper()})...")
+        repo = MODEL_VARIANTS[variant]["repo"]
+        print(f"🚀 {repo} 모델 로딩 중 (PyTorch/{device.upper()})...")
         import torch
         from diffusers import ZImagePipeline
 
         _pipeline = ZImagePipeline.from_pretrained(
-            "Tongyi-MAI/Z-Image-Turbo",
+            repo,
             torch_dtype=torch.bfloat16,
             low_cpu_mem_usage=True,
         )
@@ -358,6 +429,7 @@ def get_diffusers_pipeline(device: str):
             _pipeline.enable_attention_slicing()
             print("⚠️ CPU에서 실행 (느릴 수 있음)")
 
+        _pipeline_variant = variant
         print("✅ 모델 로딩 완료!")
 
     return _pipeline
@@ -457,11 +529,12 @@ def make_progress_callback(num_steps: int, progress_fn=None):
 def generate_diffusers(
     prompt: str, width: int, height: int, num_steps: int, seed: int, device: str,
     progress_fn=None, lora_configs: list[tuple[str, float]] | None = None,
-) -> tuple[Image.Image, float]:
+    variant: str = DEFAULT_VARIANT,
+) -> tuple[Image.Image, float, int]:
     """PyTorch/Diffusers 백엔드로 이미지 생성 (다중 LoRA 지원)."""
     global _loaded_adapters
     import torch
-    pipe = get_diffusers_pipeline(device)
+    pipe = get_diffusers_pipeline(device, variant)
 
     # 현재 요청된 어댑터 이름과 가중치 계산
     requested_adapters = []
@@ -505,7 +578,7 @@ def generate_diffusers(
         width=width,
         height=height,
         num_inference_steps=num_steps,
-        guidance_scale=0.0,  # Turbo 모델은 0.0 필수
+        guidance_scale=MODEL_VARIANTS[variant]["guidance"],  # Turbo는 0.0 필수
         generator=generator,
         callback_on_step_end=callback,
     )
@@ -518,16 +591,25 @@ def generate_diffusers(
 # Image-to-Image Backend (Diffusers Only)
 # ============================================================
 
-def get_img2img_pipeline(device: str):
+def get_img2img_pipeline(device: str, variant: str = DEFAULT_VARIANT):
     """Diffusers ZImageImg2ImgPipeline 로드 (lazy loading)."""
-    global _img2img_pipeline
+    global _img2img_pipeline, _img2img_pipeline_variant, _loaded_i2i_adapters
+
+    # 모델 종류 변경 시 재로드
+    if _img2img_pipeline is not None and _img2img_pipeline_variant != variant:
+        print(f"🔄 I2I 모델 종류 변경: {_img2img_pipeline_variant} → {variant}")
+        del _img2img_pipeline
+        _img2img_pipeline = None
+        _loaded_i2i_adapters = []
+
     if _img2img_pipeline is None:
-        print(f"🚀 Z-Image-Turbo Img2Img 모델 로딩 중 (PyTorch/{device.upper()})...")
+        repo = MODEL_VARIANTS[variant]["repo"]
+        print(f"🚀 {repo} Img2Img 모델 로딩 중 (PyTorch/{device.upper()})...")
         import torch
         from diffusers import ZImageImg2ImgPipeline
 
         _img2img_pipeline = ZImageImg2ImgPipeline.from_pretrained(
-            "Tongyi-MAI/Z-Image-Turbo",
+            repo,
             torch_dtype=torch.bfloat16,
             low_cpu_mem_usage=True,
         )
@@ -544,6 +626,7 @@ def get_img2img_pipeline(device: str):
             _img2img_pipeline.enable_attention_slicing()
             print("⚠️ CPU에서 실행 (Img2Img, 느릴 수 있음)")
 
+        _img2img_pipeline_variant = variant
         print("✅ Img2Img 모델 로딩 완료!")
 
     return _img2img_pipeline
@@ -558,11 +641,12 @@ def generate_img2img(
     device: str,
     progress_fn=None,
     lora_configs: list[tuple[str, float]] | None = None,
+    variant: str = DEFAULT_VARIANT,
 ) -> tuple[Image.Image, float, int]:
     """PyTorch/Diffusers 백엔드로 Image-to-Image 생성 (다중 LoRA 지원)."""
     global _loaded_i2i_adapters
     import torch
-    pipe = get_img2img_pipeline(device)
+    pipe = get_img2img_pipeline(device, variant)
 
     # 현재 요청된 어댑터 이름과 가중치 계산
     requested_adapters = []
@@ -606,7 +690,7 @@ def generate_img2img(
         image=init_image,
         strength=strength,
         num_inference_steps=num_steps,
-        guidance_scale=0.0,  # Turbo 모델은 0.0 필수
+        guidance_scale=MODEL_VARIANTS[variant]["guidance"],  # Turbo는 0.0 필수
         generator=generator,
         callback_on_step_end=callback,
     )
@@ -668,6 +752,7 @@ def cancel_generation():
 def unload_model():
     """모델 언로드 및 메모리 해제."""
     global _model, _pipeline, _img2img_pipeline, _upscaler, _upscaler_device, _is_generating
+    global _model_variant, _pipeline_variant, _img2img_pipeline_variant
 
     if _is_generating:
         return "⚠️ 생성 중에는 언로드할 수 없습니다. 먼저 취소해주세요."
@@ -678,18 +763,21 @@ def unload_model():
     if _model is not None:
         del _model
         _model = None
+        _model_variant = None
         unloaded.append("MLX")
 
     # Diffusers T2I 파이프라인 해제
     if _pipeline is not None:
         del _pipeline
         _pipeline = None
+        _pipeline_variant = None
         unloaded.append("T2I Pipeline")
 
     # Diffusers I2I 파이프라인 해제
     if _img2img_pipeline is not None:
         del _img2img_pipeline
         _img2img_pipeline = None
+        _img2img_pipeline_variant = None
         unloaded.append("I2I Pipeline")
 
     # 업스케일러 해제
@@ -732,6 +820,7 @@ def generate_image(
     seed: int,
     save_image: bool,
     upscale: bool,
+    model_variant: str,
     lora1: str,
     lora1_scale: float,
     lora2: str,
@@ -762,6 +851,7 @@ def generate_image(
     # UI에서 선택한 LoRA 설정 사용
     lora_configs = build_lora_configs(lora1, lora1_scale, lora2, lora2_scale, lora3, lora3_scale)
     lora_names = [Path(p).stem for p, _ in lora_configs] if lora_configs else []
+    variant = variant_from_label(model_variant)
 
     try:
         _is_generating = True
@@ -777,13 +867,13 @@ def generate_image(
         if _backend == "mlx":
             image, gen_time, used_seed = generate_mlx(
                 prompt, width, height, num_steps, seed,
-                lora_configs=lora_configs, progress_fn=progress,
+                lora_configs=lora_configs, progress_fn=progress, variant=variant,
             )
         else:
             # Diffusers는 콜백으로 진행률 표시
             image, gen_time, used_seed = generate_diffusers(
                 prompt, width, height, num_steps, seed, _backend,
-                progress_fn=progress, lora_configs=lora_configs,
+                progress_fn=progress, lora_configs=lora_configs, variant=variant,
             )
 
         # 취소 확인
@@ -840,6 +930,7 @@ def generate_image_i2i(
     seed: int,
     save_image: bool,
     upscale: bool,
+    model_variant: str,
     lora1: str,
     lora1_scale: float,
     lora2: str,
@@ -874,6 +965,7 @@ def generate_image_i2i(
     # UI에서 선택한 LoRA 설정 사용
     lora_configs = build_lora_configs(lora1, lora1_scale, lora2, lora2_scale, lora3, lora3_scale)
     lora_names = [Path(p).stem for p, _ in lora_configs] if lora_configs else []
+    variant = variant_from_label(model_variant)
 
     try:
         _is_generating = True
@@ -889,12 +981,12 @@ def generate_image_i2i(
         if _backend == "mlx":
             image, gen_time, used_seed = generate_mlx_img2img(
                 prompt, init_image, strength, num_steps, seed,
-                lora_configs=lora_configs, progress_fn=progress,
+                lora_configs=lora_configs, progress_fn=progress, variant=variant,
             )
         else:
             image, gen_time, used_seed = generate_img2img(
                 prompt, init_image, strength, num_steps, seed, _backend,
-                progress_fn=progress, lora_configs=lora_configs,
+                progress_fn=progress, lora_configs=lora_configs, variant=variant,
             )
 
         # 취소 확인
@@ -980,6 +1072,13 @@ def create_ui():
         # ============================================================
         # LoRA 설정 섹션 (공유)
         # ============================================================
+        model_variant = gr.Radio(
+            label="모델",
+            choices=[spec["label"] for spec in MODEL_VARIANTS.values()],
+            value=MODEL_VARIANTS[DEFAULT_VARIANT]["label"],
+            info="Turbo는 소스텝 고속 생성, Base는 스텝을 많이 써서 디테일이 풍부합니다.",
+        )
+
         with gr.Accordion("🎨 LoRA 설정", open=False):
             gr.Markdown("loras/ 폴더에 .safetensors 파일을 넣으면 자동으로 인식됩니다.")
             
@@ -1062,7 +1161,7 @@ def create_ui():
                             num_steps_t2i = gr.Slider(
                                 label="스텝 수",
                                 minimum=2,
-                                maximum=10,
+                                maximum=MODEL_VARIANTS[DEFAULT_VARIANT]["max_steps"],
                                 value=backend_info.get("default_steps", 4) if _backend else 4,
                                 step=1,
                                 info=backend_info.get("step_info", "") if _backend else "",
@@ -1161,7 +1260,7 @@ def create_ui():
                             num_steps_i2i = gr.Slider(
                                 label="스텝 수",
                                 minimum=2,
-                                maximum=10,
+                                maximum=MODEL_VARIANTS[DEFAULT_VARIANT]["max_steps"],
                                 value=backend_info.get("default_steps", 6) if _backend else 6,
                                 step=1,
                             )
@@ -1238,16 +1337,41 @@ def create_ui():
         # LoRA 입력 리스트
         lora_inputs = [lora1, lora1_scale, lora2, lora2_scale, lora3, lora3_scale]
 
+        # 모델 변경 시 스텝 슬라이더 범위·기본값 조정
+        def on_variant_change(label: str):
+            spec = MODEL_VARIANTS[variant_from_label(label)]
+
+            # Turbo는 백엔드별 권장값을, Base는 비증류 모델 권장값을 따른다.
+            default_steps = spec["default_steps"]
+            if default_steps is None:
+                default_steps = backend_info.get("default_steps", 4) if _backend else 4
+                step_info = backend_info.get("step_info", "") if _backend else ""
+            else:
+                step_info = f"{default_steps}-{spec['max_steps']} 권장 (비증류 모델)"
+
+            update = gr.update(
+                maximum=spec["max_steps"],
+                value=min(default_steps, spec["max_steps"]),
+                info=step_info,
+            )
+            return update, update
+
+        model_variant.change(
+            fn=on_variant_change,
+            inputs=[model_variant],
+            outputs=[num_steps_t2i, num_steps_i2i],
+        )
+
         # Text-to-Image 이벤트
         generate_btn_t2i.click(
             fn=generate_image,
-            inputs=[prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i] + lora_inputs,
+            inputs=[prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i, model_variant] + lora_inputs,
             outputs=[output_image_t2i, status_t2i, generate_btn_t2i, cancel_btn_t2i],
         )
 
         prompt_t2i.submit(
             fn=generate_image,
-            inputs=[prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i] + lora_inputs,
+            inputs=[prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i, model_variant] + lora_inputs,
             outputs=[output_image_t2i, status_t2i, generate_btn_t2i, cancel_btn_t2i],
         )
 
@@ -1260,7 +1384,7 @@ def create_ui():
         # Image-to-Image 이벤트
         generate_btn_i2i.click(
             fn=generate_image_i2i,
-            inputs=[prompt_i2i, init_image, strength, num_steps_i2i, seed_i2i, save_image_i2i, upscale_i2i] + lora_inputs,
+            inputs=[prompt_i2i, init_image, strength, num_steps_i2i, seed_i2i, save_image_i2i, upscale_i2i, model_variant] + lora_inputs,
             outputs=[output_image_i2i, status_i2i, generate_btn_i2i, cancel_btn_i2i],
         )
 
