@@ -236,27 +236,42 @@ def get_mlx_model(lora_configs: list[tuple[str, float]] | None = None):
             _mlx_lora_configs = None
             print("✅ 모델 로딩 완료! (MLX + 8-bit 양자화)")
 
+        # 진행률·취소 콜백은 모델 인스턴스마다 한 번씩만 등록한다.
+        _model.callbacks.register(_mlx_progress_callback)
+
     return _model
 
 
 def generate_mlx(
     prompt: str, width: int, height: int, num_steps: int, seed: int,
     lora_configs: list[tuple[str, float]] | None = None,
-) -> tuple[Image.Image, float, int]:
-    """MLX 백엔드로 이미지 생성 (다중 LoRA 지원)."""
+    progress_fn=None,
+) -> tuple[Image.Image | None, float, int]:
+    """MLX 백엔드로 이미지 생성 (다중 LoRA 지원).
+
+    취소된 경우 이미지 대신 None을 돌려준다. 호출부는 _cancel_requested로
+    취소 여부를 판단하므로 별도 신호를 만들지 않는다.
+    """
     import random
+    from mflux.utils.exceptions import StopImageGenerationException
+
     model = get_mlx_model(lora_configs)
 
     if seed == -1:
         seed = random.randint(0, 2**32 - 1)
 
-    result = model.generate_image(
-        seed=seed,
-        prompt=prompt,
-        width=width,
-        height=height,
-        num_inference_steps=num_steps,
-    )
+    _mlx_progress_callback.reset(num_steps, progress_fn)
+
+    try:
+        result = model.generate_image(
+            seed=seed,
+            prompt=prompt,
+            width=width,
+            height=height,
+            num_inference_steps=num_steps,
+        )
+    except StopImageGenerationException:
+        return None, 0.0, seed
 
     return result.image, result.generation_time, seed
 
@@ -296,6 +311,64 @@ def get_diffusers_pipeline(device: str):
     return _pipeline
 
 
+def _format_step_desc(step_idx: int, num_steps: int, step_times: list[float]) -> str:
+    """진행률 문구 생성. 남은 스텝이 있으면 평균 스텝 시간으로 ETA를 붙인다."""
+    done = step_idx + 1
+    remaining = num_steps - done
+
+    if step_times and remaining > 0:
+        eta_seconds = remaining * (sum(step_times) / len(step_times))
+        if eta_seconds < 60:
+            eta_str = f"~{eta_seconds:.0f}초"
+        else:
+            eta_str = f"~{eta_seconds / 60:.1f}분"
+        return f"Step {done}/{num_steps} (남은 시간: {eta_str})"
+
+    return f"Step {done}/{num_steps}"
+
+
+class MLXProgressCallback:
+    """MFLUX in-loop 콜백. 진행률·ETA 갱신과 취소 요청 반영을 담당한다.
+
+    mflux 생성 루프는 KeyboardInterrupt만 중단 신호로 받아
+    StopImageGenerationException으로 변환하므로, 취소도 그 경로를 탄다.
+    모델 인스턴스에 한 번만 등록하고 생성마다 reset()으로 상태를 갈아끼운다.
+    """
+
+    def __init__(self):
+        self.progress_fn = None
+        self.num_steps = 0
+        self._step_times: list[float] = []
+        self._last_step_time = None
+
+    def reset(self, num_steps: int, progress_fn=None) -> None:
+        self.progress_fn = progress_fn
+        self.num_steps = num_steps
+        self._step_times = []
+        self._last_step_time = None
+
+    def call_in_loop(self, t, seed, prompt, latents, config, time_steps, **kwargs) -> None:
+        import time
+
+        now = time.time()
+        if self._last_step_time is not None:
+            self._step_times.append(now - self._last_step_time)
+        self._last_step_time = now
+
+        if self.progress_fn is not None:
+            num_steps = self.num_steps or config.num_inference_steps
+            self.progress_fn(
+                (t + 1) / num_steps,
+                desc=_format_step_desc(t, num_steps, self._step_times),
+            )
+
+        if _cancel_requested:
+            raise KeyboardInterrupt
+
+
+_mlx_progress_callback = MLXProgressCallback()
+
+
 def make_progress_callback(num_steps: int, progress_fn=None):
     """Diffusers용 진행률 콜백 생성 (ETA 표시 포함)."""
     step_times = []  # 각 스텝별 소요 시간 기록
@@ -315,24 +388,10 @@ def make_progress_callback(num_steps: int, progress_fn=None):
         
         # 진행률 및 ETA 계산
         if progress_fn is not None:
-            progress = (step + 1) / num_steps
-            remaining_steps = num_steps - (step + 1)
-            
-            if step_times and remaining_steps > 0:
-                # 평균 스텝 시간으로 ETA 계산
-                avg_step_time = sum(step_times) / len(step_times)
-                eta_seconds = remaining_steps * avg_step_time
-                
-                if eta_seconds < 60:
-                    eta_str = f"~{eta_seconds:.0f}초"
-                else:
-                    eta_str = f"~{eta_seconds/60:.1f}분"
-                
-                desc = f"Step {step + 1}/{num_steps} (남은 시간: {eta_str})"
-            else:
-                desc = f"Step {step + 1}/{num_steps}"
-            
-            progress_fn(progress, desc=desc)
+            progress_fn(
+                (step + 1) / num_steps,
+                desc=_format_step_desc(step, num_steps, step_times),
+            )
         
         # 취소 요청 확인
         if _cancel_requested:
@@ -664,11 +723,9 @@ def generate_image(
         progress(0, desc="생성 시작...")
 
         if _backend == "mlx":
-            # MLX는 콜백 미지원, 단순 진행률 표시
-            progress(0.1, desc="MLX 생성 중... (진행률 표시 미지원)")
             image, gen_time, used_seed = generate_mlx(
                 prompt, width, height, num_steps, seed,
-                lora_configs=lora_configs,
+                lora_configs=lora_configs, progress_fn=progress,
             )
         else:
             # Diffusers는 콜백으로 진행률 표시
