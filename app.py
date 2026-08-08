@@ -276,6 +276,58 @@ def generate_mlx(
     return result.image, result.generation_time, seed
 
 
+def generate_mlx_img2img(
+    prompt: str, init_image: Image.Image, strength: float,
+    num_steps: int, seed: int,
+    lora_configs: list[tuple[str, float]] | None = None,
+    progress_fn=None,
+) -> tuple[Image.Image | None, float, int]:
+    """MLX 백엔드로 Image-to-Image 생성 (다중 LoRA 지원).
+
+    주의: mflux의 image_strength는 diffusers의 strength와 방향이 반대다.
+    mflux는 init_time_step = num_steps * image_strength 지점부터 루프를
+    돌기 때문에 값이 클수록 스텝이 줄어 원본이 더 남는다. UI 슬라이더는
+    diffusers 기준("1.0 = 완전 변형")이므로 1 - strength로 뒤집어 넘긴다.
+    """
+    import random
+    import tempfile
+    from mflux.utils.exceptions import StopImageGenerationException
+
+    model = get_mlx_model(lora_configs)
+
+    if seed == -1:
+        seed = random.randint(0, 2**32 - 1)
+
+    # mflux는 잠재 패킹 전제상 16의 배수 해상도를 요구한다.
+    width = max(16, (init_image.width // 16) * 16)
+    height = max(16, (init_image.height // 16) * 16)
+
+    _mlx_progress_callback.reset(num_steps, progress_fn)
+
+    # generate_image(image_path=...)의 선언 타입이 str | Path라 임시 파일로 넘긴다.
+    tmp = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+    tmp_path = Path(tmp.name)
+    tmp.close()
+
+    try:
+        init_image.convert("RGB").save(tmp_path)
+        result = model.generate_image(
+            seed=seed,
+            prompt=prompt,
+            width=width,
+            height=height,
+            num_inference_steps=num_steps,
+            image_path=str(tmp_path),
+            image_strength=1.0 - strength,
+        )
+    except StopImageGenerationException:
+        return None, 0.0, seed
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    return result.image, result.generation_time, seed
+
+
 # ============================================================
 # PyTorch/Diffusers Backend
 # ============================================================
@@ -815,10 +867,6 @@ def generate_image_i2i(
         yield None, "❌ 사용 가능한 백엔드가 없습니다.", *BTN_GENERATE
         return
 
-    if _backend == "mlx":
-        yield None, "❌ MLX 백엔드는 Image-to-Image를 지원하지 않습니다. PyTorch 백엔드를 사용해주세요.", *BTN_GENERATE
-        return
-
     if _is_generating:
         yield None, "⚠️ 이미 생성 중입니다. 완료될 때까지 기다리거나 취소해주세요.", *BTN_GENERATE
         return
@@ -838,10 +886,16 @@ def generate_image_i2i(
         print(f"🖼️ Image-to-Image 생성 중... (backend: {_backend}, strength: {strength}{lora_info})")
         progress(0, desc="Img2Img 생성 시작...")
 
-        image, gen_time, used_seed = generate_img2img(
-            prompt, init_image, strength, num_steps, seed, _backend,
-            progress_fn=progress, lora_configs=lora_configs,
-        )
+        if _backend == "mlx":
+            image, gen_time, used_seed = generate_mlx_img2img(
+                prompt, init_image, strength, num_steps, seed,
+                lora_configs=lora_configs, progress_fn=progress,
+            )
+        else:
+            image, gen_time, used_seed = generate_img2img(
+                prompt, init_image, strength, num_steps, seed, _backend,
+                progress_fn=progress, lora_configs=lora_configs,
+            )
 
         # 취소 확인
         if _cancel_requested:
@@ -900,7 +954,7 @@ def create_ui():
     backend_info = get_backend_info(_backend) if _backend else {"name": "None", "emoji": "❌"}
 
     # Image-to-Image 지원 여부 (MLX는 미지원)
-    i2i_supported = _backend is not None and _backend != "mlx"
+    i2i_supported = _backend is not None
 
     # 사용 가능한 LoRA 목록
     available_loras = ["없음"] + scan_loras()
@@ -1076,15 +1130,6 @@ def create_ui():
             # Tab 2: Image-to-Image
             # ============================================================
             with gr.TabItem("🖼️ Image-to-Image"):
-                # MLX 경고 메시지
-                if _backend == "mlx":
-                    gr.HTML("""
-                    <div class="warning-box">
-                        <p>⚠️ MLX 백엔드는 Image-to-Image를 지원하지 않습니다.</p>
-                        <p>PyTorch 백엔드 (CUDA/MPS/CPU)를 사용해주세요.</p>
-                    </div>
-                    """)
-
                 with gr.Row():
                     with gr.Column(scale=1):
                         # 입력 이미지
@@ -1141,7 +1186,7 @@ def create_ui():
 
                         with gr.Row():
                             generate_btn_i2i = gr.Button(
-                                "🖼️ 이미지 변형" if i2i_supported else "🖼️ 이미지 변형 (MLX 미지원)",
+                                "🖼️ 이미지 변형",
                                 variant="primary",
                                 size="lg",
                                 interactive=i2i_supported,
@@ -1266,8 +1311,6 @@ if __name__ == "__main__":
         .title .backend-info { font-size: 0.9em; color: #666; margin-top: 0.5rem; }
         .footer { text-align: center; margin-top: 1rem; opacity: 0.7; }
         .error-box { background: #fee; border: 1px solid #fcc; padding: 1rem; border-radius: 8px; margin: 1rem 0; text-align: center; }
-        .warning-box { background: #fff3cd !important; border: 1px solid #ffc107 !important; padding: 1rem; border-radius: 8px; margin: 1rem 0; text-align: center; color: #856404 !important; }
-        .warning-box p { color: #856404 !important; }
         """,
         head="<title>Z-Vision</title>",
     )
