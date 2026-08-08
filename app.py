@@ -30,26 +30,6 @@ OUTPUT_DIR.mkdir(exist_ok=True)
 LORA_DIR = Path("loras")
 LORA_DIR.mkdir(exist_ok=True)
 
-# 다중 LoRA 설정: [(파일명, 강도), ...]
-# 예: [("zy_CinematicShot_zit", 1.0), ("anime_style", 0.5)]
-# 빈 리스트 = LoRA 미사용
-LORA_CONFIG = [
-    ("zy_CinematicShot_zit", 1.0),
-    # ("another_lora", 0.5),  # 주석 해제하여 추가
-]
-
-
-def get_configured_loras() -> list[tuple[str, float]]:
-    """설정된 LoRA 목록 반환. [(경로, 강도), ...] 형태. (하위 호환용)"""
-    result = []
-    for name, scale in LORA_CONFIG:
-        path = LORA_DIR / f"{name}.safetensors"
-        if path.exists():
-            result.append((str(path), scale))
-        else:
-            print(f"⚠️ LoRA 파일 없음: {path}")
-    return result
-
 
 def scan_loras() -> list[str]:
     """loras/ 폴더에서 사용 가능한 LoRA 파일 목록 반환."""
