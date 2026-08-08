@@ -15,6 +15,10 @@ Z-Image-Turbo 기반 AI 이미지 생성 웹 애플리케이션
 
 - Python 3.10+
 - 최소 16GB RAM (Apple Silicon) 또는 8GB VRAM (CUDA)
+- MLX 백엔드는 **mflux 0.18 이상** (그 이전 버전은 Z-Image 임포트 경로가 다릅니다)
+- PyTorch 백엔드는 **diffusers 0.36 이상** (`ZImagePipeline`이 처음 들어온 버전)
+
+> Base 모델은 비증류 원본이라 Turbo보다 메모리를 더 씁니다.
 
 ## 설치
 
@@ -55,6 +59,21 @@ python app.py
 
 브라우저에서 http://localhost:7860 접속
 
+## 모델 선택
+
+UI 상단에서 두 가지 중 고를 수 있습니다.
+
+| | Turbo | Base |
+|---|---|---|
+| 성격 | 증류(distilled) — 소스텝 고속 | 비증류 원본 — 디테일 풍부 |
+| 스텝 | 2~10 | 2~50 (30~50 권장) |
+| CFG(guidance) | 사용 안 함 (0.0 고정) | 동작 (기본 4.0) |
+| 네거티브 프롬프트 | **반영 안 됨** | 반영됨 |
+
+Turbo는 guidance가 0으로 고정되는 증류 모델이라 네거티브 프롬프트가 동작하지 않습니다. 그래서 Turbo 선택 시 해당 입력란은 비활성화됩니다.
+
+모델을 바꾸면 로드된 모델이 폐기되고 새로 로딩됩니다.
+
 ## 기능
 
 ### 이미지 생성 (Text-to-Image)
@@ -65,6 +84,7 @@ python app.py
 - 백엔드별 최적화된 기본 설정
 - 이미지 크기 조절 (512px ~ 백엔드별 최대값, 64px 단위)
 - 시드 값으로 재현 가능한 결과 (`-1` = 랜덤)
+- **네거티브 프롬프트** — 제외할 요소 지정 (Base 모델 전용)
 - 자동 이미지 저장 (`outputs/` 폴더)
 - 예제 프롬프트 5종 제공
 
@@ -72,7 +92,8 @@ python app.py
 
 - 입력 이미지 + 프롬프트로 변형 생성
 - **변형 강도(Strength)** 조절: `0.1` (원본 유지) ~ `1.0` (완전 변형), 기본값 `0.6`
-- ⚠️ PyTorch 백엔드(CUDA/MPS/CPU) 전용 — **MLX 백엔드는 미지원**
+- **네거티브 프롬프트** 지원 (Base 모델 전용)
+- **모든 백엔드에서 동작** — MLX 포함 (mflux 0.18부터 지원)
 
 ### LoRA
 
@@ -94,9 +115,11 @@ python app.py
 - **모델 언로드**: 🗑️ 버튼으로 메모리 즉시 해제 (GPU 캐시 포함)
 - **OOM 안내**: 메모리 부족 시 백엔드별 해결 방법 안내 메시지 표시
 
-> MLX 백엔드는 MFLUX가 스텝 콜백을 제공하지 않아 진행률 표시와 취소 기능이 제한됩니다.
+진행률과 취소는 **MLX 백엔드에서도 동작합니다.** mflux 0.18이 스텝 콜백을 제공하면서 지원됐습니다.
 
 ## 백엔드별 권장 설정
+
+아래는 **Turbo 모델 기준**입니다. Base 모델은 백엔드와 무관하게 30~50 스텝을 권장합니다.
 
 | 백엔드 | 스텝 수 | 기본 이미지 크기 | 최대 크기 |
 |--------|---------|------------------|-----------|
@@ -122,7 +145,8 @@ z-vision/
 
 | 용도 | 모델 |
 |------|------|
-| 이미지 생성 | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) — S3-DiT (6B), Turbo 고속 생성 |
+| 이미지 생성 (Turbo) | [Tongyi-MAI/Z-Image-Turbo](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo) — S3-DiT (6B), 증류 모델, 소스텝 고속 생성 |
+| 이미지 생성 (Base) | [Tongyi-MAI/Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) — S3-DiT (6B), 비증류 원본, CFG 동작 |
 | 업스케일 | [ai-forever/Real-ESRGAN](https://huggingface.co/ai-forever/Real-ESRGAN) — `RealESRGAN_x4.pth` (spandrel 로더) |
 
 ## 파일 구조
