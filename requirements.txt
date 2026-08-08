@@ -1,16 +1,24 @@
 # Z-Vision Dependencies
 # 플랫폼에 따라 필요한 패키지만 설치하세요
+#
+# 하한은 "이 버전 미만에서는 실제로 동작하지 않는" 값입니다.
+# 근거가 있는 항목은 주석에 남겨 두었습니다.
 
 # ============================================================
 # 공통 (필수)
 # ============================================================
 pillow>=10.0.0
 gradio>=4.0.0
-huggingface-hub>=0.20.0
+huggingface-hub>=0.34.0  # diffusers 0.36+ 가 요구하는 하한
+numpy>=1.24.0            # upscale_image()에서 직접 사용 (torch 경유가 아닌 직접 임포트)
 
 # ============================================================
 # Apple Silicon (MLX) - macOS M1/M2/M3/M4
 # pip install -r requirements.txt && pip install mflux
+#
+# mflux가 mlx를 포함해 필요한 것을 함께 끌어옵니다. 0.18.1 기준 하한:
+#   mlx>=0.27.0  torch>=2.7.1  numpy>=2.0.1  pillow>=12.1.1  huggingface-hub>=1.1.6
+# 위 공통 항목보다 높으므로 MLX 환경에서는 mflux 쪽 하한이 적용됩니다.
 # ============================================================
 # mflux>=0.18.0  # Apple Silicon 전용, 별도 설치 필요 (0.18에서 Z-Image 임포트 경로 변경)
 
@@ -18,9 +26,9 @@ huggingface-hub>=0.20.0
 # CUDA / MPS / CPU (PyTorch)
 # pip install -r requirements.txt
 # ============================================================
-torch>=2.0.0
-diffusers>=0.31.0
-transformers>=4.40.0
+torch>=2.6.0             # diffusers 0.39의 torch extra 하한
+diffusers>=0.36.0        # ZImagePipeline / ZImageImg2ImgPipeline 최초 포함 버전
+transformers>=4.41.2     # diffusers가 명시하는 하한
 accelerate>=0.25.0
 
 # ============================================================
