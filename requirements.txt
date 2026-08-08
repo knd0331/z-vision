@@ -12,7 +12,7 @@ huggingface-hub>=0.20.0
 # Apple Silicon (MLX) - macOS M1/M2/M3/M4
 # pip install -r requirements.txt && pip install mflux
 # ============================================================
-# mflux>=0.13.0  # Apple Silicon 전용, 별도 설치 필요
+# mflux>=0.18.0  # Apple Silicon 전용, 별도 설치 필요 (0.18에서 Z-Image 임포트 경로 변경)
 
 # ============================================================
 # CUDA / MPS / CPU (PyTorch)

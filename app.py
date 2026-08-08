@@ -132,10 +132,12 @@ def detect_backend() -> str:
     if platform.system() == "Darwin" and platform.machine() == "arm64":
         try:
             import mlx.core  # noqa: F401
-            from mflux.models.z_image.variants.turbo.z_image_turbo import ZImageTurbo  # noqa: F401
+            from mflux.models.z_image import ZImage  # noqa: F401
             return "mlx"
-        except ImportError:
-            pass  # MLX 없으면 PyTorch로 폴백
+        except ImportError as e:
+            # 폴백 자체는 정상 동작이지만 사유를 삼키면, MLX를 쓸 수 있는
+            # 환경에서 임포트가 깨졌을 때 느린 MPS로 조용히 내려간다.
+            print(f"ℹ️ MLX 백엔드 사용 불가 → PyTorch로 폴백: {e}")
 
     # 2. PyTorch 기반 백엔드 체크
     try:
@@ -197,7 +199,7 @@ def get_backend_info(backend: str) -> dict:
 # ============================================================
 
 def get_mlx_model(lora_configs: list[tuple[str, float]] | None = None):
-    """MFLUX ZImageTurbo 모델 로드 (lazy loading, 다중 LoRA 지원)."""
+    """MFLUX Z-Image 모델 로드 (lazy loading, 다중 LoRA 지원)."""
     global _model, _mlx_lora_configs
 
     # LoRA 설정 변경 시 모델 재생성 필요
@@ -212,15 +214,17 @@ def get_mlx_model(lora_configs: list[tuple[str, float]] | None = None):
         gc.collect()
 
     if _model is None:
-        from mflux.models.z_image.variants.turbo.z_image_turbo import ZImageTurbo
+        from mflux.models.common.config import ModelConfig
+        from mflux.models.z_image import ZImage
 
         if lora_configs:
             lora_paths = [path for path, _ in lora_configs]
             lora_scales = [scale for _, scale in lora_configs]
             lora_names = [Path(p).name for p in lora_paths]
             print(f"🚀 Z-Image-Turbo 모델 로딩 중 (MLX + LoRA: {lora_names})...")
-            _model = ZImageTurbo(
+            _model = ZImage(
                 quantize=8,
+                model_config=ModelConfig.z_image_turbo(),
                 lora_paths=lora_paths,
                 lora_scales=lora_scales,
             )
@@ -228,7 +232,7 @@ def get_mlx_model(lora_configs: list[tuple[str, float]] | None = None):
             print(f"✅ 모델 로딩 완료! (MLX + 8-bit 양자화 + {len(lora_configs)} LoRA)")
         else:
             print("🚀 Z-Image-Turbo 모델 로딩 중 (MLX)...")
-            _model = ZImageTurbo(quantize=8)
+            _model = ZImage(quantize=8, model_config=ModelConfig.z_image_turbo())
             _mlx_lora_configs = None
             print("✅ 모델 로딩 완료! (MLX + 8-bit 양자화)")
 
@@ -238,7 +242,7 @@ def get_mlx_model(lora_configs: list[tuple[str, float]] | None = None):
 def generate_mlx(
     prompt: str, width: int, height: int, num_steps: int, seed: int,
     lora_configs: list[tuple[str, float]] | None = None,
-) -> tuple[Image.Image, float]:
+) -> tuple[Image.Image, float, int]:
     """MLX 백엔드로 이미지 생성 (다중 LoRA 지원)."""
     import random
     model = get_mlx_model(lora_configs)
