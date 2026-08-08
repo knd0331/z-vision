@@ -305,6 +305,7 @@ def generate_mlx(
     lora_configs: list[tuple[str, float]] | None = None,
     progress_fn=None,
     variant: str = DEFAULT_VARIANT,
+    negative_prompt: str = "",
 ) -> tuple[Image.Image | None, float, int]:
     """MLX 백엔드로 이미지 생성 (다중 LoRA 지원).
 
@@ -329,6 +330,7 @@ def generate_mlx(
             height=height,
             num_inference_steps=num_steps,
             guidance=MODEL_VARIANTS[variant]["guidance"],
+            negative_prompt=negative_prompt or None,
         )
     except StopImageGenerationException:
         return None, 0.0, seed
@@ -342,6 +344,7 @@ def generate_mlx_img2img(
     lora_configs: list[tuple[str, float]] | None = None,
     progress_fn=None,
     variant: str = DEFAULT_VARIANT,
+    negative_prompt: str = "",
 ) -> tuple[Image.Image | None, float, int]:
     """MLX 백엔드로 Image-to-Image 생성 (다중 LoRA 지원).
 
@@ -381,6 +384,7 @@ def generate_mlx_img2img(
             image_path=str(tmp_path),
             image_strength=1.0 - strength,
             guidance=MODEL_VARIANTS[variant]["guidance"],
+            negative_prompt=negative_prompt or None,
         )
     except StopImageGenerationException:
         return None, 0.0, seed
@@ -529,7 +533,7 @@ def make_progress_callback(num_steps: int, progress_fn=None):
 def generate_diffusers(
     prompt: str, width: int, height: int, num_steps: int, seed: int, device: str,
     progress_fn=None, lora_configs: list[tuple[str, float]] | None = None,
-    variant: str = DEFAULT_VARIANT,
+    variant: str = DEFAULT_VARIANT, negative_prompt: str = "",
 ) -> tuple[Image.Image, float, int]:
     """PyTorch/Diffusers 백엔드로 이미지 생성 (다중 LoRA 지원)."""
     global _loaded_adapters
@@ -579,6 +583,7 @@ def generate_diffusers(
         height=height,
         num_inference_steps=num_steps,
         guidance_scale=MODEL_VARIANTS[variant]["guidance"],  # Turbo는 0.0 필수
+        negative_prompt=negative_prompt or None,
         generator=generator,
         callback_on_step_end=callback,
     )
@@ -642,6 +647,7 @@ def generate_img2img(
     progress_fn=None,
     lora_configs: list[tuple[str, float]] | None = None,
     variant: str = DEFAULT_VARIANT,
+    negative_prompt: str = "",
 ) -> tuple[Image.Image, float, int]:
     """PyTorch/Diffusers 백엔드로 Image-to-Image 생성 (다중 LoRA 지원)."""
     global _loaded_i2i_adapters
@@ -691,6 +697,7 @@ def generate_img2img(
         strength=strength,
         num_inference_steps=num_steps,
         guidance_scale=MODEL_VARIANTS[variant]["guidance"],  # Turbo는 0.0 필수
+        negative_prompt=negative_prompt or None,
         generator=generator,
         callback_on_step_end=callback,
     )
@@ -814,6 +821,7 @@ def unload_model():
 
 def generate_image(
     prompt: str,
+    negative_prompt: str,
     width: int,
     height: int,
     num_steps: int,
@@ -868,12 +876,14 @@ def generate_image(
             image, gen_time, used_seed = generate_mlx(
                 prompt, width, height, num_steps, seed,
                 lora_configs=lora_configs, progress_fn=progress, variant=variant,
+                negative_prompt=negative_prompt,
             )
         else:
             # Diffusers는 콜백으로 진행률 표시
             image, gen_time, used_seed = generate_diffusers(
                 prompt, width, height, num_steps, seed, _backend,
                 progress_fn=progress, lora_configs=lora_configs, variant=variant,
+                negative_prompt=negative_prompt,
             )
 
         # 취소 확인
@@ -924,6 +934,7 @@ def generate_image(
 
 def generate_image_i2i(
     prompt: str,
+    negative_prompt: str,
     init_image: Image.Image,
     strength: float,
     num_steps: int,
@@ -982,11 +993,13 @@ def generate_image_i2i(
             image, gen_time, used_seed = generate_mlx_img2img(
                 prompt, init_image, strength, num_steps, seed,
                 lora_configs=lora_configs, progress_fn=progress, variant=variant,
+                negative_prompt=negative_prompt,
             )
         else:
             image, gen_time, used_seed = generate_img2img(
                 prompt, init_image, strength, num_steps, seed, _backend,
                 progress_fn=progress, lora_configs=lora_configs, variant=variant,
+                negative_prompt=negative_prompt,
             )
 
         # 취소 확인
@@ -1141,6 +1154,19 @@ def create_ui():
                             max_lines=8,
                         )
 
+                        negative_prompt_t2i = gr.Textbox(
+                            label="네거티브 프롬프트",
+                            placeholder="제외하고 싶은 요소를 적어주세요...",
+                            lines=2,
+                            max_lines=4,
+                            interactive=MODEL_VARIANTS[DEFAULT_VARIANT]["supports_guidance"],
+                            info=(
+                                "CFG가 동작하는 Base 모델에서만 반영됩니다."
+                                if MODEL_VARIANTS[DEFAULT_VARIANT]["supports_guidance"]
+                                else "Turbo는 guidance=0이라 반영되지 않습니다. Base 선택 시 활성화됩니다."
+                            ),
+                        )
+
                         with gr.Row():
                             width_t2i = gr.Slider(
                                 label="너비",
@@ -1246,6 +1272,19 @@ def create_ui():
                             max_lines=6,
                         )
 
+                        negative_prompt_i2i = gr.Textbox(
+                            label="네거티브 프롬프트",
+                            placeholder="제외하고 싶은 요소를 적어주세요...",
+                            lines=2,
+                            max_lines=4,
+                            interactive=MODEL_VARIANTS[DEFAULT_VARIANT]["supports_guidance"],
+                            info=(
+                                "CFG가 동작하는 Base 모델에서만 반영됩니다."
+                                if MODEL_VARIANTS[DEFAULT_VARIANT]["supports_guidance"]
+                                else "Turbo는 guidance=0이라 반영되지 않습니다. Base 선택 시 활성화됩니다."
+                            ),
+                        )
+
                         # Strength 슬라이더
                         strength = gr.Slider(
                             label="변형 강도 (Strength)",
@@ -1349,29 +1388,40 @@ def create_ui():
             else:
                 step_info = f"{default_steps}-{spec['max_steps']} 권장 (비증류 모델)"
 
-            update = gr.update(
+            steps_update = gr.update(
                 maximum=spec["max_steps"],
                 value=min(default_steps, spec["max_steps"]),
                 info=step_info,
             )
-            return update, update
+
+            # 네거티브 프롬프트는 CFG가 동작하는 모델에서만 의미가 있다.
+            neg_update = gr.update(
+                interactive=spec["supports_guidance"],
+                info=(
+                    "CFG가 동작하는 Base 모델에서만 반영됩니다."
+                    if spec["supports_guidance"]
+                    else "Turbo는 guidance=0이라 반영되지 않습니다. Base 선택 시 활성화됩니다."
+                ),
+            )
+
+            return steps_update, steps_update, neg_update, neg_update
 
         model_variant.change(
             fn=on_variant_change,
             inputs=[model_variant],
-            outputs=[num_steps_t2i, num_steps_i2i],
+            outputs=[num_steps_t2i, num_steps_i2i, negative_prompt_t2i, negative_prompt_i2i],
         )
 
         # Text-to-Image 이벤트
         generate_btn_t2i.click(
             fn=generate_image,
-            inputs=[prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i, model_variant] + lora_inputs,
+            inputs=[prompt_t2i, negative_prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i, model_variant] + lora_inputs,
             outputs=[output_image_t2i, status_t2i, generate_btn_t2i, cancel_btn_t2i],
         )
 
         prompt_t2i.submit(
             fn=generate_image,
-            inputs=[prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i, model_variant] + lora_inputs,
+            inputs=[prompt_t2i, negative_prompt_t2i, width_t2i, height_t2i, num_steps_t2i, seed_t2i, save_image_t2i, upscale_t2i, model_variant] + lora_inputs,
             outputs=[output_image_t2i, status_t2i, generate_btn_t2i, cancel_btn_t2i],
         )
 
@@ -1384,7 +1434,7 @@ def create_ui():
         # Image-to-Image 이벤트
         generate_btn_i2i.click(
             fn=generate_image_i2i,
-            inputs=[prompt_i2i, init_image, strength, num_steps_i2i, seed_i2i, save_image_i2i, upscale_i2i, model_variant] + lora_inputs,
+            inputs=[prompt_i2i, negative_prompt_i2i, init_image, strength, num_steps_i2i, seed_i2i, save_image_i2i, upscale_i2i, model_variant] + lora_inputs,
             outputs=[output_image_i2i, status_i2i, generate_btn_i2i, cancel_btn_i2i],
         )
 
